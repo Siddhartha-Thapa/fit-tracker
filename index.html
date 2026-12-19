@@ -29,6 +29,21 @@ label{display:block;font-size:12px;color:var(--mu);margin:8px 0 3px}.f2{display:
 @media(max-width:720px){#app{display:block}nav{position:fixed;bottom:0;left:0;right:0;top:auto;height:auto;flex-direction:row;padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-right:0;border-top:1px solid var(--bd);background:var(--card);z-index:5;justify-content:space-around}
 nav h1{display:none}nav button{flex-direction:column;align-items:center;gap:0;font-size:11px;padding:6px 8px}main{padding:14px 14px 100px}}
 </style></head><body><div id="app"></div><div id="modal"></div><div id="toast"></div>
+<!-- ===== FIREBASE SDK (compat build) ===== -->
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+/* ===== FIREBASE CONFIG: paste YOUR values from Firebase Console > Project settings > Your apps > Web app ===== */
+const FIREBASE_CONFIG={
+  apiKey: "AIzaSyC0d0hY_tFmJpBswLlg2NJh-LR9CsCLNr4",
+  authDomain: "fittracker-9b198.firebaseapp.com",
+  projectId: "fittracker-9b198",
+  storageBucket: "fittracker-9b198.firebasestorage.app",
+  messagingSenderId: "397941171218",
+  appId: "1:397941171218:web:2869c37336ba408339a4cb"
+};
+</script>
 <script>
 const TZ='Asia/Kathmandu',KEY='fit_cc_v1';
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -58,7 +73,7 @@ const dflt=()=>({v:1,theme:'dark',profile:{age:29,sex:'male',heightCm:175,weight
 split:['Chest + Triceps','Back + Biceps','Legs','Chest + Triceps','Back + Biceps','Shoulders + Abs','Rest / Active Recovery'],
 custom:[],meals:[],workouts:[],body:[],water:{}});
 let S;try{S=Object.assign(dflt(),JSON.parse(localStorage.getItem(KEY))||{})}catch(e){S=dflt()}
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Could not save — storage blocked')}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S));if(typeof cloudSync==='function')cloudSync()}catch(e){toast('Could not save — storage blocked')}};
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2400)}
 let V='dash',D=today(),M=null,CHX='';
 const allFoods=()=>FOODS.concat(S.custom);
@@ -180,5 +195,44 @@ function jsonIn(i){const f=i.files[0];if(!f)return;f.text().then(t=>{try{const d
 const TABS=[['dash','◎','Home'],['diary','🍽','Diary'],['work','🏋','Workout'],['body','📏','Body'],['set','⚙','Settings']];
 const views={dash,diary,work,body,set:settings};
 function render(){document.body.dataset.theme=S.theme;const y=scrollY;$('#app').innerHTML=`<nav><h1>Fit Command Center</h1>${TABS.map(([k,i,l])=>`<button class="${V===k?'on':''}" onclick="V='${k}';render();scrollTo(0,0)"><span>${i}</span><span>${l}</span></button>`).join('')}</nav><main>${views[V]()}</main>`;scrollTo(0,y)}
+// ---------- Firebase: cloud sync + analytics
+const FB={db:null,uid:null,ready:false,q:[]};
+(function(){try{
+ if(!window.firebase||String(FIREBASE_CONFIG.apiKey).startsWith('PASTE')){console.info('Firebase not configured - running local-only');return}
+ firebase.initializeApp(FIREBASE_CONFIG);FB.db=firebase.firestore();
+ firebase.auth().onAuthStateChanged(u=>{if(!u)return;FB.uid=u.uid;FB.ready=true;FB.q.splice(0).forEach(e=>writeEvent(e));track('session_start');cloudSync()});
+ firebase.auth().signInAnonymously().catch(e=>console.warn('Firebase auth failed:',e.message));
+}catch(e){console.warn('Firebase init failed',e)}})();
+const clean=o=>JSON.parse(JSON.stringify(o));
+function track(name,p={}){const e={name,view:V,params:p,date:today(),tz:TZ,ua:navigator.userAgent.slice(0,120),ts:Date.now()};if(!FB.db)return;FB.ready?writeEvent(e):FB.q.push(e)}
+function writeEvent(e){FB.db.collection('users').doc(FB.uid).collection('events').add(Object.assign(clean(e),{at:firebase.firestore.FieldValue.serverTimestamp()})).catch(()=>{})}
+function dayStats(d){const t=totals(d),T=targets(),ws=S.workouts.filter(w=>w.date===d);let vol=0,sets=0;
+ ws.forEach(w=>w.exs.forEach(e=>e.sets.forEach(s=>{vol+=s.r*s.w;sets++})));const bw=S.body.find(b=>b.date===d&&b.weight);
+ return{date:d,kcal:t.kcal,protein:t.p,carbs:t.c,fat:t.f,fiber:t.fib,meals:t.n,targetKcal:T.kcal,targetProtein:T.protein,
+  proteinHit:t.n>0&&t.p>=T.protein*.9,kcalWithin10pct:t.n>0&&Math.abs(t.kcal-T.kcal)<=T.kcal*.1,waterMl:S.water[d]||0,waterTarget:T.water,
+  workouts:ws.length,sessions:ws.map(w=>w.name),sets,volumeKg:r0(vol),weightKg:bw?bw.weight:null}}
+function cloudDocs(){const D2={},T=targets();
+ D2['_root']={profile:S.profile,goal:S.profile.goal,targets:T,split:S.split,theme:S.theme,
+  counts:{meals:S.meals.length,workouts:S.workouts.length,body:S.body.length,customFoods:S.custom.length}};
+ S.meals.forEach(m=>D2['meals/'+m.id]={date:m.date,time:m.time,meal:m.meal,food:m.fd.name,qty:m.qty,unit:m.unit,basis:m.basis,method:m.method,oil:m.oil,kcal:m.n.kcal,protein:m.n.p,carbs:m.n.c,fat:m.n.f,fiber:m.n.fib,verified:!!m.verified});
+ S.workouts.forEach(w=>D2['workouts/'+w.id]={date:w.date,name:w.name,duration:+w.duration||null,rest:+w.rest||null,exercises:w.exs});
+ S.body.forEach(b=>D2['body/'+b.id]=b);
+ S.custom.forEach(f=>D2['customFoods/'+f.id]=f);
+ const dates=new Set([...S.meals.map(m=>m.date),...S.workouts.map(w=>w.date),...S.body.map(b=>b.date),...Object.keys(S.water)]);
+ dates.forEach(d=>D2['daily/'+d]=dayStats(d));return D2}
+let _st;function cloudSync(){if(!FB.ready)return;clearTimeout(_st);_st=setTimeout(doSync,2000)}
+async function doSync(){try{const ck='fit_cc_sync_'+FB.uid;let cache={};try{cache=JSON.parse(localStorage.getItem(ck))||{}}catch(e){}
+ const docs=cloudDocs(),ops=[],next={},root=FB.db.collection('users').doc(FB.uid),ref=k=>k==='_root'?root:root.collection(k.split('/')[0]).doc(k.split('/')[1]);
+ for(const k in docs){const j=JSON.stringify(docs[k]);next[k]=j;if(cache[k]!==j)ops.push(['set',k,docs[k]])}
+ for(const k in cache)if(!(k in next)&&k!=='_root')ops.push(['del',k]);
+ for(let i=0;i<ops.length;i+=400){const b=FB.db.batch();ops.slice(i,i+400).forEach(([o,k,v])=>{o==='set'?b.set(ref(k),Object.assign(clean(v),{updatedAt:firebase.firestore.FieldValue.serverTimestamp()}),{merge:false}):b.delete(ref(k))});await b.commit()}
+ localStorage.setItem(ck,JSON.stringify(next))}catch(e){console.warn('Cloud sync failed',e.message)}}
+// track usage without touching the original functions
+{const _r=render;let lv=null;render=function(){_r.apply(this,arguments);if(V!==lv){lv=V;track('view_'+V)}};
+ const _sf=saveFood;saveFood=function(){_sf();if(!M)track('meal_saved')};
+ const _sw=saveWk;saveWk=function(){_sw();if(!M)track('workout_saved')};
+ const _sb=saveBody;saveBody=function(){const n=S.body.length;_sb();if(S.body.length>n)track('body_saved')};
+ const _wa=water;water=function(n){_wa(n);track('water_logged',{ml:n})};
+ const _cv=csv;csv=function(){_cv();track('export_csv')};}
 render();
 </script></body></html>
